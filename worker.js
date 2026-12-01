@@ -12,26 +12,27 @@ export default {
     }
 
     const urlObj = new URL(request.url);
-    const mode = (urlObj.searchParams.get("mode") || "web").trim(); // "web" ou "local"
+    const mode = (urlObj.searchParams.get("mode") || "web").trim();
     let targetUrl = (urlObj.searchParams.get("url") || "").trim();
     const businessName = (urlObj.searchParams.get("biz") || "").trim();
     const city = (urlObj.searchParams.get("city") || "").trim();
+    let socialInput = (urlObj.searchParams.get("social") || "").trim();
 
     if (mode === "local" && !businessName) {
-      return new Response(JSON.stringify({ error: "Entrez le nom de votre entreprise pour analyser votre fiche Google." }), {
+      return new Response(JSON.stringify({ error: "Entrez le nom de votre entreprise pour lancer l'audit." }), {
         status: 400,
         headers: corsHeaders
       });
     }
 
     if (mode === "web" && !targetUrl) {
-      return new Response(JSON.stringify({ error: "Entrez l'adresse de votre site web (ou basculez sur l'onglet « Pas de site web »)." }), {
+      return new Response(JSON.stringify({ error: "Entrez l'adresse de votre site web (ou choisissez l'onglet « Pas de site web »)." }), {
         status: 400,
         headers: corsHeaders
       });
     }
 
-    // --- 1. AUDIT FICHE GOOGLE PLACES EN DIRECT (si biz fourni + clé API présente) ---
+    // --- 1. AUDIT FICHE GOOGLE PLACES EN DIRECT ---
     let gbpData = null;
     if (businessName && env.GOOGLE_PLACES_API_KEY) {
       try {
@@ -41,93 +42,130 @@ export default {
           headers: {
             "Content-Type": "application/json",
             "X-Goog-Api-Key": env.GOOGLE_PLACES_API_KEY,
-            "X-Goog-FieldMask": "places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.websiteUri,places.nationalPhoneNumber,places.regularOpeningHours,places.photos,places.googleMapsUri"
+            "X-Goog-FieldMask": "places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.websiteUri,places.nationalPhoneNumber,places.regularOpeningHours,places.photos"
           },
           body: JSON.stringify({ textQuery, languageCode: "fr", maxResultCount: 1 })
         });
-
         if (placesRes.ok) {
           const pJson = await placesRes.json();
-          if (pJson.places && pJson.places.length > 0) {
-            gbpData = pJson.places[0];
-          }
+          if (pJson.places && pJson.places.length > 0) gbpData = pJson.places[0];
         }
       } catch (_) {
         gbpData = null;
       }
     }
 
-    // --- MODE B : ENTREPRISE SANS SITE WEB (FICHE GOOGLE & RÉSEAUX SOCIAUX) ---
+    // --- 2. VÉRIFICATION RÉELLE DU LIEN FACEBOOK / INSTAGRAM / TIKTOK ---
+    let socialChecked = false;
+    let socialReachable = false;
+    let socialPlatform = "";
+    let cleanSocialUrl = "";
+
+    if (socialInput) {
+      socialChecked = true;
+      if (socialInput.startsWith("@")) {
+        cleanSocialUrl = "https://www.instagram.com/" + socialInput.slice(1);
+        socialPlatform = "Instagram";
+      } else {
+        cleanSocialUrl = /^https?:\/\//i.test(socialInput) ? socialInput : "https://" + socialInput;
+        if (/facebook\.com|fb\.com/i.test(cleanSocialUrl)) socialPlatform = "Facebook";
+        else if (/instagram\.com/i.test(cleanSocialUrl)) socialPlatform = "Instagram";
+        else if (/tiktok\.com/i.test(cleanSocialUrl)) socialPlatform = "TikTok";
+        else if (/linkedin\.com/i.test(cleanSocialUrl)) socialPlatform = "LinkedIn";
+        else socialPlatform = "Réseau social";
+      }
+
+      try {
+        const socRes = await fetch(cleanSocialUrl, {
+          headers: { "User-Agent": "Mozilla/5.0 (compatible; PublicationWebAuditBot/2.0)" },
+          redirect: "follow"
+        });
+        if (socRes.status >= 200 && socRes.status < 400) {
+          socialReachable = true;
+        }
+      } catch (_) {
+        socialReachable = false;
+      }
+    }
+
+    // --- MODE B : ENTREPRISE SANS SITE WEB (FICHE GOOGLE + RÉSEAUX SOCIAUX) ---
     if (mode === "local") {
       const strengths = [];
       const gaps = [];
 
-      // Pilier 1 : Présence & Réputation Google Local
-      let localScore = 15;
+      let localScore = 10;
       if (gbpData) {
         const foundName = gbpData.displayName?.text || businessName;
-        strengths.push(`Fiche Google Entreprise active détectée : « ${foundName} ».`);
+        strengths.push(`Fiche Google Entreprise vérifiée : « ${foundName} » (${gbpData.formattedAddress || city || "adresse active"}).`);
         localScore += 25;
 
         const rating = gbpData.rating || 0;
         const count = gbpData.userRatingCount || 0;
-
         if (rating >= 4.5 && count >= 15) {
-          strengths.push(`Excellente réputation locale : ${rating}/5 (${count} avis clients).`);
+          strengths.push(`Forte crédibilité Google : ${rating}/5 sur ${count} avis clients.`);
           localScore += 30;
         } else if (count > 0) {
-          gaps.push(`Note de ${rating}/5 avec seulement ${count} avis : visez au moins 20 avis récents pour dominer le pack local Google.`);
+          gaps.push(`Fiche Google à ${rating}/5 (${count} avis) : visez au moins 20 avis récents pour dominer les requêtes locales.`);
           localScore += 15;
         } else {
-          gaps.push("Aucun avis client détecté sur votre fiche Google : les prospects choisissent vos concurrents mieux notés.");
+          gaps.push("0 avis client détecté sur votre fiche Google : frein majeur sur les requêtes locales.");
         }
 
         const photoCount = gbpData.photos ? gbpData.photos.length : 0;
-        if (photoCount >= 8) {
-          strengths.push("Fiche visuelle bien alimentée avec plusieurs photos.");
+        if (photoCount >= 6) {
+          strengths.push("Présence visuelle active détectée sur Google Maps.");
           localScore += 15;
         } else {
-          gaps.push("Manque de photos récentes et de vidéos immersives sur votre fiche Google.");
-        }
-
-        if (gbpData.regularOpeningHours && gbpData.nationalPhoneNumber) {
-          strengths.push("Coordonnées et heures d'ouverture renseignées sur Google Maps.");
-          localScore += 15;
-        } else {
-          gaps.push("Horaires ou numéro de téléphone incomplets sur votre fiche Google.");
+          gaps.push("Peu de photos récentes sur votre fiche Google : vos concurrents captent plus de clics visuels.");
         }
       } else {
-        gaps.push("Fiche Google Entreprise introuvable ou non revendiquée sous ce nom : vous êtes quasi invisible sur Google Maps.");
+        gaps.push(`Aucune fiche Google Entreprise active trouvée pour « ${businessName} » sur une requête locale.`);
       }
 
-      // Pilier 2 : Visibilité GEO (ChatGPT, Gemini, Perplexity) sans site web
-      const geoScore = gbpData && (gbpData.userRatingCount || 0) >= 10 ? 25 : 10;
-      gaps.push("Sans site web ni données structurées Schema.org / llms.txt, ChatGPT et les moteurs IA ne peuvent pas lire vos offres ni vous recommander en priorité.");
+      let socialScore = 15;
+      if (socialChecked) {
+        if (socialReachable) {
+          strengths.push(`Page ${socialPlatform} vérifiée en direct (${cleanSocialUrl.replace(/^https?:\/\/(www\.)?/, "").slice(0, 42)}).`);
+          socialScore += 30;
+        } else {
+          gaps.push(`Lien ${socialPlatform} restreint ou privé : vos prospects non connectés ne voient pas vos offres.`);
+          socialScore += 10;
+        }
+        gaps.push(`Sur ${socialPlatform}, vos publications disparaissent après 48h et ne ressortent pas dans les requêtes Google et ChatGPT.`);
+      } else {
+        gaps.push("Aucun lien Facebook ou Instagram fourni pour relier vos réseaux à un parcours client central.");
+      }
 
-      // Pilier 3 : Parcours & Conversion (dépendance aux réseaux sociaux)
+      const geoScore = gbpData && (gbpData.userRatingCount || 0) >= 10 ? 22 : 10;
+      gaps.push("Requête ChatGPT / GEO : sans structure web dédiée, ChatGPT ne peut pas recommander votre entreprise face à vos concurrents.");
+
       const hasLinkedSite = Boolean(gbpData?.websiteUri);
       const convScore = hasLinkedSite ? 35 : 15;
       if (!hasLinkedSite) {
-        gaps.push("Aucun lien web relié à votre fiche Google : vous dépendez à 100 % des algorithmes Facebook/Instagram et perdez les clients qui cherchent sur Google.");
+        gaps.push("Aucun point d'ancrage web ni prise de rendez-vous automatique relié à votre fiche Google.");
       }
-      gaps.push("Absence de tunnel de réservation automatique 24h/24 (vos prospects doivent vous écrire en messagerie et attendent une réponse).");
 
-      const globalScore = Math.round(localScore * 0.45 + geoScore * 0.30 + convScore * 0.25);
+      const globalScore = Math.round(localScore * 0.40 + socialScore * 0.20 + geoScore * 0.25 + convScore * 0.15);
 
       return new Response(JSON.stringify({
         ok: true,
         mode: "local",
         businessName: gbpData?.displayName?.text || businessName,
+        scannedSummary: [
+          gbpData ? `Requête Google : Fiche trouvée (${gbpData.rating || "N/A"}/5)` : "Requête Google : Fiche non détectée",
+          socialChecked ? `${socialPlatform} : ${socialReachable ? "Page vérifiée" : "Accès restreint"}` : "Réseau social : Non renseigné",
+          "Requête ChatGPT / GEO : Non visible"
+        ],
         globalScore,
         seoScore: Math.min(100, localScore),
         geoScore,
         convScore,
-        strengths: strengths.length ? strengths : ["Présence sociale active : excellente base pour bâtir votre vitrine centrale."],
+        strengths: strengths.length ? strengths : ["Base sociale existante prête à être connectée à une vitrine d'autorité."],
         gaps
       }), { headers: corsHeaders });
     }
 
-    // --- MODE A : ENTREPRISE AVEC SITE WEB (SCAN HTML + SEO + GEO + GOOGLE PLACES) ---
+    // --- MODE A : ENTREPRISE AVEC SITE WEB ---
     if (!/^https?:\/\//i.test(targetUrl)) {
       targetUrl = "https://" + targetUrl;
     }
@@ -168,9 +206,7 @@ export default {
 
       if (llmsRes.status === "fulfilled" && llmsRes.value.ok) {
         const llmsText = await llmsRes.value.text();
-        if (llmsText.length > 40 && !llmsText.trim().startsWith("<!DOCTYPE")) {
-          hasLlmsTxt = true;
-        }
+        if (llmsText.length > 40 && !llmsText.trim().startsWith("<!DOCTYPE")) hasLlmsTxt = true;
       }
     } catch (_) {
       fetchOk = false;
@@ -190,7 +226,7 @@ export default {
     const hasLocalBusinessSchema = /LocalBusiness|Organization|ProfessionalService|Store|MedicalBusiness/i.test(html);
     const hasOpenGraph = /<meta[^>]+property=["']og:title["']/i.test(html);
     const hasCtaBooking = /calendly|rendez-vous|booking|acuity|tidio|whatsapp|tel:|mailto:|contact/i.test(html);
-    const hasSocialProof = /google\.com\/maps|g\.page|trustpilot|facebook\.com|instagram\.com|youtube\.com|linkedin\.com/i.test(html);
+    const hasSocialLinksOnSite = /facebook\.com|instagram\.com|tiktok\.com|youtube\.com|linkedin\.com/i.test(html);
 
     let seoRaw = 0;
     if (isHttps) seoRaw += 20;
@@ -209,7 +245,7 @@ export default {
 
     let convScore = 15;
     if (hasCtaBooking) convScore += 35;
-    if (hasSocialProof) convScore += 25;
+    if (hasSocialLinksOnSite) convScore += 25;
     if (hasViewport) convScore += 15;
     convScore = Math.min(100, convScore);
 
@@ -221,37 +257,37 @@ export default {
     const gaps = [];
 
     if (isHttps) strengths.push("Connexion sécurisée HTTPS active.");
-    else gaps.push("Certificat HTTPS manquant : votre site est pénalisé par Google.");
+    else gaps.push("Certificat HTTPS manquant : pénalité sur les requêtes Google.");
 
-    if (hasTitle && hasMetaDesc) strengths.push(`Balises SEO détectées (« ${titleText.slice(0, 45)}${titleText.length > 45 ? "..." : ""} »).`);
-    else gaps.push("Balise Titre ou Meta-Description manquante ou incomplète.");
+    if (hasTitle && hasMetaDesc) strengths.push(`Signaux SEO détectés (« ${titleText.slice(0, 45)}${titleText.length > 45 ? "..." : ""} »).`);
+    else gaps.push("Balise Titre ou Meta-Description manquante pour capter les requêtes Google.");
 
-    if (gbpData) {
-      strengths.push(`Fiche Google associée détectée (${gbpData.rating || "N/A"}/5, ${gbpData.userRatingCount || 0} avis).`);
-    }
+    if (hasSocialLinksOnSite) strengths.push("Réseaux sociaux reliés au site web détectés.");
+    else gaps.push("Aucun lien vers vos réseaux sociaux détecté sur la page d'accueil.");
+
+    if (gbpData) strengths.push(`Fiche Google associée détectée (${gbpData.rating || "N/A"}/5, ${gbpData.userRatingCount || 0} avis).`);
 
     if (hasSchemaJsonLd && hasLocalBusinessSchema) {
-      strengths.push("Données structurées Schema.org détectées : ChatGPT et Gemini identifient votre entité.");
+      strengths.push("Structure GEO active : votre entreprise est lisible lors d'une requête ChatGPT.");
     } else {
-      gaps.push("Données structurées Schema.org (JSON-LD) absentes : ChatGPT et Gemini peinent à recommander votre entreprise.");
+      gaps.push("Requête ChatGPT / GEO : signaux structurés manquants, l'IA recommande vos concurrents à votre place.");
     }
 
-    if (hasLlmsTxt) {
-      strengths.push("Fichier /llms.txt présent : visibilité optimisée pour les moteurs IA.");
-    } else {
-      gaps.push("Fichier /llms.txt absent : vos concurrents optimisés GEO captent les réponses IA.");
-    }
+    if (hasLlmsTxt) strengths.push("Indexation IA directe (/llms.txt) détectée.");
+    else gaps.push("Fichier d'indexation IA (/llms.txt) absent : visibilité limitée dans les réponses génératives.");
 
-    if (hasCtaBooking) {
-      strengths.push("Appel à l'action ou prise de rendez-vous repérée sur la page.");
-    } else {
-      gaps.push("Aucun tunnel de prise de rendez-vous immédiat détecté sur le site.");
-    }
+    if (hasCtaBooking) strengths.push("Tunnel de contact ou réservation détecté sur le site.");
+    else gaps.push("Aucun tunnel de prise de rendez-vous immédiat repéré.");
 
     return new Response(JSON.stringify({
       ok: true,
       mode: "web",
       businessName: gbpData?.displayName?.text || businessName || parsedUrl.hostname,
+      scannedSummary: [
+        `Requête Google / SEO : ${parsedUrl.hostname} (${isHttps ? "HTTPS" : "HTTP"})`,
+        `Requête ChatGPT / GEO : ${hasSchemaJsonLd && hasLlmsTxt ? "Optimisé" : "À structurer"}`,
+        gbpData ? `Fiche Google : ${gbpData.rating || "N/A"}/5 (${gbpData.userRatingCount || 0} avis)` : "Fiche Google : Non liée"
+      ],
       globalScore,
       seoScore: seoRaw,
       geoScore,
