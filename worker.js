@@ -32,11 +32,11 @@ export default {
       });
     }
 
-    // --- 1. AUDIT FICHE GOOGLE PLACES EN DIRECT ---
+    // --- 1. AUDIT FICHE GOOGLE PLACES EN DIRECT (CIBLAGE QUÉBEC / CANADA + FILTRE ANTI-HOMONYME) ---
     let gbpData = null;
     if (businessName && env.GOOGLE_PLACES_API_KEY) {
       try {
-        const textQuery = city ? `${businessName} ${city}` : businessName;
+        const textQuery = city ? `${businessName}, ${city}, Québec, Canada` : `${businessName}, Québec, Canada`;
         const placesRes = await fetch("https://places.googleapis.com/v1/places:searchText", {
           method: "POST",
           headers: {
@@ -44,11 +44,40 @@ export default {
             "X-Goog-Api-Key": env.GOOGLE_PLACES_API_KEY,
             "X-Goog-FieldMask": "places.displayName,places.formattedAddress,places.rating,places.userRatingCount,places.websiteUri,places.nationalPhoneNumber,places.regularOpeningHours,places.photos"
           },
-          body: JSON.stringify({ textQuery, languageCode: "fr", maxResultCount: 1 })
+          body: JSON.stringify({
+            textQuery,
+            languageCode: "fr",
+            regionCode: "CA",
+            maxResultCount: 3
+          })
         });
+
         if (placesRes.ok) {
           const pJson = await placesRes.json();
-          if (pJson.places && pJson.places.length > 0) gbpData = pJson.places[0];
+          const candidates = pJson.places || [];
+
+          // Normalisation pour vérifier que la fiche correspond bien au nom ET/OU à la ville (évite les homonymes en France)
+          const norm = (s) => (s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+          const bizTokens = norm(businessName).split(/\s+/).filter(w => w.length >= 3);
+          const cityNorm = norm(city);
+
+          for (const place of candidates) {
+            const pName = norm(place.displayName?.text);
+            const pAddr = norm(place.formattedAddress);
+
+            // Rejeter si la ville est fournie mais absente de l'adresse (ex. France au lieu de Saint-Calixte)
+            if (cityNorm && !pAddr.includes(cityNorm) && !pAddr.includes("qc") && !pAddr.includes("quebec") && !pAddr.includes("canada")) {
+              continue;
+            }
+
+            // Vérifier qu'au moins 2 mots du nom (ou 100% s'il n'y a qu'un mot) correspondent
+            const matchedTokens = bizTokens.filter(t => pName.includes(t));
+            const minRequired = bizTokens.length >= 2 ? 2 : 1;
+            if (matchedTokens.length >= minRequired) {
+              gbpData = place;
+              break;
+            }
+          }
         }
       } catch (_) {
         gbpData = null;
@@ -119,16 +148,17 @@ export default {
           gaps.push("Peu de photos récentes sur votre fiche Google : vos concurrents captent plus de clics visuels.");
         }
       } else {
-        gaps.push(`Aucune fiche Google Entreprise active trouvée pour « ${businessName} » sur une requête locale.`);
+        gaps.push(`Aucune fiche Google Entreprise active trouvée pour « ${businessName} »${city ? ` à ${city}` : ""} : vous êtes invisible sur Google Maps.`);
       }
 
       let socialScore = 15;
+      const displaySocial = cleanSocialUrl.replace(/^https?:\/\/(www\.)?/, "");
       if (socialChecked) {
         if (socialReachable) {
-          strengths.push(`Page ${socialPlatform} vérifiée en direct (${cleanSocialUrl.replace(/^https?:\/\/(www\.)?/, "").slice(0, 42)}).`);
+          strengths.push(`Page ${socialPlatform} vérifiée en direct (${displaySocial}).`);
           socialScore += 30;
         } else {
-          gaps.push(`Lien ${socialPlatform} restreint ou privé : vos prospects non connectés ne voient pas vos offres.`);
+          gaps.push(`Lien ${socialPlatform} restreint ou privé (${displaySocial}) : vos prospects non connectés ne voient pas vos offres.`);
           socialScore += 10;
         }
         gaps.push(`Sur ${socialPlatform}, vos publications disparaissent après 48h et ne ressortent pas dans les requêtes Google et ChatGPT.`);
@@ -259,7 +289,7 @@ export default {
     if (isHttps) strengths.push("Connexion sécurisée HTTPS active.");
     else gaps.push("Certificat HTTPS manquant : pénalité sur les requêtes Google.");
 
-    if (hasTitle && hasMetaDesc) strengths.push(`Signaux SEO détectés (« ${titleText.slice(0, 45)}${titleText.length > 45 ? "..." : ""} »).`);
+    if (hasTitle && hasMetaDesc) strengths.push(`Signaux SEO détectés (« ${titleText.slice(0, 55)}${titleText.length > 55 ? "..." : ""} »).`);
     else gaps.push("Balise Titre ou Meta-Description manquante pour capter les requêtes Google.");
 
     if (hasSocialLinksOnSite) strengths.push("Réseaux sociaux reliés au site web détectés.");
