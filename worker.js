@@ -19,14 +19,14 @@ export default {
     let socialInput = (urlObj.searchParams.get("social") || "").trim();
 
     if (mode === "local" && !businessName) {
-      return new Response(JSON.stringify({ error: "Entrez le nom de votre entreprise pour lancer l'audit." }), {
+      return new Response(JSON.stringify({ error: "Entre le nom de ton entreprise pour lancer l'audit." }), {
         status: 400,
         headers: corsHeaders
       });
     }
 
     if (mode === "web" && !targetUrl) {
-      return new Response(JSON.stringify({ error: "Entrez l'adresse de votre site web (ou choisissez l'onglet « Pas de site web »)." }), {
+      return new Response(JSON.stringify({ error: "Entre l'adresse de ton site web (ou choisis l'onglet « Pas de site web »)." }), {
         status: 400,
         headers: corsHeaders
       });
@@ -56,7 +56,6 @@ export default {
           const pJson = await placesRes.json();
           const candidates = pJson.places || [];
 
-          // Normalisation pour vérifier que la fiche correspond bien au nom ET/OU à la ville (évite les homonymes en France)
           const norm = (s) => (s || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
           const bizTokens = norm(businessName).split(/\s+/).filter(w => w.length >= 3);
           const cityNorm = norm(city);
@@ -65,12 +64,10 @@ export default {
             const pName = norm(place.displayName?.text);
             const pAddr = norm(place.formattedAddress);
 
-            // Rejeter si la ville est fournie mais absente de l'adresse (ex. France au lieu de Saint-Calixte)
             if (cityNorm && !pAddr.includes(cityNorm) && !pAddr.includes("qc") && !pAddr.includes("quebec") && !pAddr.includes("canada")) {
               continue;
             }
 
-            // Vérifier qu'au moins 2 mots du nom (ou 100% s'il n'y a qu'un mot) correspondent
             const matchedTokens = bizTokens.filter(t => pName.includes(t));
             const minRequired = bizTokens.length >= 2 ? 2 : 1;
             if (matchedTokens.length >= minRequired) {
@@ -134,10 +131,10 @@ export default {
           strengths.push(`Forte crédibilité Google : ${rating}/5 sur ${count} avis clients.`);
           localScore += 30;
         } else if (count > 0) {
-          gaps.push(`Fiche Google à ${rating}/5 (${count} avis) : visez au moins 20 avis récents pour dominer les requêtes locales.`);
+          gaps.push(`Fiche Google à ${rating}/5 (${count} avis) : vise au moins 20 avis récents pour dominer les requêtes locales.`);
           localScore += 15;
         } else {
-          gaps.push("0 avis client détecté sur votre fiche Google : frein majeur sur les requêtes locales.");
+          gaps.push("0 avis client détecté sur ta fiche Google : frein majeur sur les requêtes locales.");
         }
 
         const photoCount = gbpData.photos ? gbpData.photos.length : 0;
@@ -145,10 +142,10 @@ export default {
           strengths.push("Présence visuelle active détectée sur Google Maps.");
           localScore += 15;
         } else {
-          gaps.push("Peu de photos récentes sur votre fiche Google : vos concurrents captent plus de clics visuels.");
+          gaps.push("Peu de photos récentes sur ta fiche Google : tes concurrents captent plus de clics visuels.");
         }
       } else {
-        gaps.push(`Aucune fiche Google Entreprise active trouvée pour « ${businessName} »${city ? ` à ${city}` : ""} : vous êtes invisible sur Google Maps.`);
+        gaps.push(`Aucune fiche Google Entreprise active trouvée pour « ${businessName} »${city ? ` à ${city}` : ""} : tu es invisible sur Google Maps.`);
       }
 
       let socialScore = 15;
@@ -158,21 +155,21 @@ export default {
           strengths.push(`Page ${socialPlatform} vérifiée en direct (${displaySocial}).`);
           socialScore += 30;
         } else {
-          gaps.push(`Lien ${socialPlatform} restreint ou privé (${displaySocial}) : vos prospects non connectés ne voient pas vos offres.`);
+          gaps.push(`Lien ${socialPlatform} restreint ou privé (${displaySocial}) : tes prospects non connectés ne voient pas tes offres.`);
           socialScore += 10;
         }
-        gaps.push(`Sur ${socialPlatform}, vos publications disparaissent après 48h et ne ressortent pas dans les requêtes Google et ChatGPT.`);
+        gaps.push(`Sur ${socialPlatform}, tes publications disparaissent après 48h et ne ressortent pas dans les requêtes Google et ChatGPT.`);
       } else {
-        gaps.push("Aucun lien Facebook ou Instagram fourni pour relier vos réseaux à un parcours client central.");
+        gaps.push("Aucun lien Facebook ou Instagram fourni pour relier tes réseaux à un parcours client central.");
       }
 
       const geoScore = gbpData && (gbpData.userRatingCount || 0) >= 10 ? 22 : 10;
-      gaps.push("Requête ChatGPT / GEO : sans structure web dédiée, ChatGPT ne peut pas recommander votre entreprise face à vos concurrents.");
+      gaps.push("Requête ChatGPT / GEO : sans structure web dédiée, ChatGPT ne peut pas recommander ton entreprise face à tes concurrents.");
 
       const hasLinkedSite = Boolean(gbpData?.websiteUri);
       const convScore = hasLinkedSite ? 35 : 15;
       if (!hasLinkedSite) {
-        gaps.push("Aucun point d'ancrage web ni prise de rendez-vous automatique relié à votre fiche Google.");
+        gaps.push("Aucun point d'ancrage web ni prise de rendez-vous automatique relié à ta fiche Google.");
       }
 
       const globalScore = Math.round(localScore * 0.40 + socialScore * 0.20 + geoScore * 0.25 + convScore * 0.15);
@@ -238,6 +235,25 @@ export default {
         const llmsText = await llmsRes.value.text();
         if (llmsText.length > 40 && !llmsText.trim().startsWith("<!DOCTYPE")) hasLlmsTxt = true;
       }
+
+      // Vérification de secours : balise <link rel="llms" href="..."> dans le code HTML (ex. Systeme.io)
+      if (!hasLlmsTxt && html) {
+        const linkLlmsMatch = html.match(/<link[^>]+rel=["']llms["'][^>]+href=["']([^"']+)["']/i)
+                           || html.match(/<link[^>]+href=["']([^"']+)["'][^>]+rel=["']llms["']/i);
+        if (linkLlmsMatch && linkLlmsMatch[1]) {
+          try {
+            const externalLlmsUrl = new URL(linkLlmsMatch[1], origin).toString();
+            const extRes = await fetch(externalLlmsUrl, {
+              headers: { "User-Agent": "PublicationWebAuditBot/2.0" },
+              cf: { cacheTtl: 300 }
+            });
+            if (extRes.ok) {
+              const extText = await extRes.text();
+              if (extText.length > 40 && !extText.trim().startsWith("<!DOCTYPE")) hasLlmsTxt = true;
+            }
+          } catch (_) {}
+        }
+      }
     } catch (_) {
       fetchOk = false;
     }
@@ -293,14 +309,14 @@ export default {
     else gaps.push("Balise Titre ou Meta-Description manquante pour capter les requêtes Google.");
 
     if (hasSocialLinksOnSite) strengths.push("Réseaux sociaux reliés au site web détectés.");
-    else gaps.push("Aucun lien vers vos réseaux sociaux détecté sur la page d'accueil.");
+    else gaps.push("Aucun lien vers tes réseaux sociaux détecté sur la page d'accueil.");
 
     if (gbpData) strengths.push(`Fiche Google associée détectée (${gbpData.rating || "N/A"}/5, ${gbpData.userRatingCount || 0} avis).`);
 
     if (hasSchemaJsonLd && hasLocalBusinessSchema) {
-      strengths.push("Structure GEO active : votre entreprise est lisible lors d'une requête ChatGPT.");
+      strengths.push("Structure GEO active : ton entreprise est lisible lors d'une requête ChatGPT.");
     } else {
-      gaps.push("Requête ChatGPT / GEO : signaux structurés manquants, l'IA recommande vos concurrents à votre place.");
+      gaps.push("Requête ChatGPT / GEO : signaux structurés manquants, l'IA recommande tes concurrents à ta place.");
     }
 
     if (hasLlmsTxt) strengths.push("Indexation IA directe (/llms.txt) détectée.");
